@@ -2,7 +2,7 @@ import argparse
 import pandas as pd
 import time
 from pathlib import Path
-from fetch_data import MarketData
+from src.fetch_data import MarketData
 
 PAIR       = "btcusd"
 INTERVAL   = "1m"
