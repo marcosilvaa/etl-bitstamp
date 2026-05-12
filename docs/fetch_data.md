@@ -58,7 +58,7 @@ Não use formato de Yahoo Finance, como:
 BTC-USD
 ```
 
-Esse formato é convertido para `btc-usd` pelo `load_ticker.py` atual e causa erro `404 Not Found` na Bitstamp.
+Esse formato não pertence à API da Bitstamp e pode causar erro `404 Not Found`.
 
 ## Intervalos suportados
 
@@ -196,4 +196,3 @@ Indica que o intervalo informado não está na lista suportada por `_STEP_TO_SEC
 ### `ValueError: limit must be between 1 and 1000`
 
 Indica que o `limit` ultrapassou o máximo aceito pela API.
-

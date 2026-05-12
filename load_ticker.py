@@ -22,6 +22,19 @@ def build_output_path(pair: str, interval: str) -> Path:
     return DATA_DIR / f"{pair}_{interval}.parquet"
 
 
+def consolidate_frames(frames: list[pd.DataFrame]) -> pd.DataFrame:
+    df = pd.concat(frames)
+    df = df[~df.index.duplicated(keep='first')]
+    df.sort_index(inplace=True)
+    return df
+
+
+def save_frames(frames: list[pd.DataFrame], output: Path) -> pd.DataFrame:
+    df = consolidate_frames(frames)
+    df.to_parquet(output, engine='pyarrow')
+    return df
+
+
 def valid_limit(value: str) -> int:
     limit = int(value)
     if not 1 <= limit <= 1000:
@@ -80,6 +93,124 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def collect_forward(
+    pair: str,
+    interval: str,
+    limit: int,
+    next_start: str,
+    all_frames: list[pd.DataFrame],
+    output: Path,
+    sleep: float,
+    checkpoint: int,
+    step: pd.Timedelta,
+) -> list[pd.DataFrame]:
+    new_blocks = 0
+
+    while True:
+        print(f"Fetching block from {next_start}")
+
+        block = md.ohlc_data(
+            pair=pair,
+            interval=interval,
+            limit=limit,
+            start=next_start,
+        )
+
+        if block is None or block.empty:
+            print("No data returned")
+            break
+
+        all_frames.append(block)
+        new_blocks += 1
+        n = len(block)
+        print(f"    -> {n} candles | from {block.index[0]} to {block.index[-1]}")
+
+        # Intermediate checkpoint
+        if new_blocks % checkpoint == 0:
+            print(f'    Saving checkpoint ({new_blocks} new blocks)')
+            df_temp = save_frames(all_frames, output)
+            print(f"    -> Checkpoint saved: {len(df_temp)} total candles")
+
+        if n < limit:
+            print("Last block (< LIMIT candles)")
+            break
+
+        last_ts = block.index[-1]
+        next_start = (last_ts + step).strftime("%Y-%m-%d %H:%M:%S")
+
+        time.sleep(sleep)
+
+    return all_frames
+
+
+def collect_backward(
+    pair: str,
+    interval: str,
+    limit: int,
+    start: str,
+    output: Path,
+    sleep: float,
+    checkpoint: int,
+    step: pd.Timedelta,
+) -> list[pd.DataFrame]:
+    start_ts = MarketData._to_unix_seconds(start)
+    if start_ts is None:
+        raise ValueError("Invalid `start` parameter")
+
+    start_bound = pd.Timestamp(start_ts, unit="s", tz="UTC")
+    end_ts = int(pd.Timestamp.now(tz="UTC").timestamp())
+    step_seconds = int(step.total_seconds())
+    all_frames: list[pd.DataFrame] = []
+    new_blocks = 0
+
+    while end_ts > start_ts:
+        end_label = pd.to_datetime(end_ts, unit="s", utc=True)
+        print(f"Fetching block ending at {end_label}")
+
+        raw_block = md.ohlc_data(
+            pair=pair,
+            interval=interval,
+            limit=limit,
+            end=end_ts,
+        )
+
+        if raw_block is None or raw_block.empty:
+            print("No data returned")
+            break
+
+        oldest_ts = int(raw_block.index[0].timestamp())
+        block = raw_block[raw_block.index >= start_bound]
+
+        if block.empty:
+            print("Reached requested start boundary")
+            break
+
+        all_frames.append(block)
+        new_blocks += 1
+        n = len(block)
+        print(f"    -> {n} candles | from {block.index[0]} to {block.index[-1]}")
+
+        # Intermediate checkpoint
+        if new_blocks % checkpoint == 0:
+            print(f'    Saving checkpoint ({new_blocks} new blocks)')
+            df_temp = save_frames(all_frames, output)
+            print(f"    -> Checkpoint saved: {len(df_temp)} total candles")
+
+        if oldest_ts <= start_ts:
+            print("Reached requested start boundary")
+            break
+
+        next_end_ts = oldest_ts - step_seconds
+        if next_end_ts >= end_ts:
+            print("Stopping extraction because API pagination did not move backward")
+            break
+
+        end_ts = next_end_ts
+        time.sleep(sleep)
+
+    return all_frames
+
+
 def load_data(
     pair=PAIR,
     interval=INTERVAL,
@@ -105,77 +236,61 @@ def load_data(
     output.parent.mkdir(parents=True, exist_ok=True)
     step = pd.Timedelta(seconds=MarketData._STEP_TO_SECONDS[interval])
 
-    # Resume from the last saved candle
+    all_frames: list[pd.DataFrame]
+
     if output.exists():
         df_existing = pd.read_parquet(output)
         if df_existing.empty:
-            next_start = start
-            all_frames = []
-            print("Existing file is empty. Starting extraction from scratch")
+            print("Existing file is empty. Starting initial backfill")
+            all_frames = collect_backward(
+                pair=pair,
+                interval=interval,
+                limit=limit,
+                start=start,
+                output=output,
+                sleep=sleep,
+                checkpoint=checkpoint,
+                step=step,
+            )
         else:
             last_ts = df_existing.index.max()
             next_start = (last_ts + step).strftime("%Y-%m-%d %H:%M:%S")
             all_frames = [df_existing]
             print(f"Resuming from {next_start} ({len(df_existing)}) existing candles")
+            all_frames = collect_forward(
+                pair=pair,
+                interval=interval,
+                limit=limit,
+                next_start=next_start,
+                all_frames=all_frames,
+                output=output,
+                sleep=sleep,
+                checkpoint=checkpoint,
+                step=step,
+            )
     else:
-        next_start = start
-        all_frames = []
-        print("Starting extraction from scratch")
-        
-    # Extraction loop
-
-    new_blocks = 0
-
-    while True:
-        print(f"Fetching block from {next_start}")
-        
-        block = md.ohlc_data(
+        print("Starting initial backfill")
+        all_frames = collect_backward(
             pair=pair,
             interval=interval,
             limit=limit,
-            start=next_start,
+            start=start,
+            output=output,
+            sleep=sleep,
+            checkpoint=checkpoint,
+            step=step,
         )
-        
-        if block is None or block.empty:
-            print("No data returned")
-            break
-        
-        all_frames.append(block)
-        new_blocks += 1
-        n = len(block)
-        print(f"    -> {n} candles | from {block.index[0]} to {block.index[-1]}")
-        
-        # Intermediate checkpoint
-        if new_blocks % checkpoint == 0:
-            print(f'    Saving checkpoint ({new_blocks} new blocks)')
-            df_temp = pd.concat(all_frames)
-            df_temp = df_temp[~df_temp.index.duplicated(keep='first')]
-            df_temp.sort_index(inplace=True)
-            df_temp.to_parquet(output, engine='pyarrow')
-            print(f"    -> Checkpoint saved: {len(df_temp)} total candles")
-        
-        if n < limit:
-            print("Last block (< LIMIT candles)")
-            break
-        
-        last_ts = block.index[-1]
-        next_start = (last_ts + step).strftime("%Y-%m-%d %H:%M:%S")
-        
-        time.sleep(sleep)
 
     # Save final result
     if not all_frames:
         print("No candles collected")
         return pd.DataFrame()
 
-    df = pd.concat(all_frames)
-    df = df[~df.index.duplicated(keep='first')]
-    df.sort_index(inplace=True)
+    df = save_frames(all_frames, output)
 
     print(f"Total candles: {len(df)}")
     print(f'Period: {df.index[0]} -> {df.index[-1]}')
 
-    df.to_parquet(output, engine='pyarrow')
     print(f'Final file saved: {output}')
     return df
     

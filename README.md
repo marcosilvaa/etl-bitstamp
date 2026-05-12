@@ -1,8 +1,8 @@
-# ETL BTC
+# Crypto Fetcher
 
-Repositório simples para coletar candles OHLCV da Bitstamp, salvar em arquivos parquet e manter esses arquivos atualizados de forma incremental.
+Repositório simples para coletar candles OHLCV da Bitstamp, salvar em arquivos parquet e manter esses arquivos atualizados.
 
-O foco atual é permitir dois fluxos de uso:
+O repositório oferece dois fluxos de uso:
 
 - rodar pelo terminal com argumentos de linha de comando;
 - importar uma função em Jupyter Notebook para atualizar os dados sempre que necessário.
@@ -24,13 +24,13 @@ O foco atual é permitir dois fluxos de uso:
 ## Documentação
 
 - [docs/fetch_data.md](docs/fetch_data.md): descreve o cliente da API da Bitstamp, a classe `MarketData`, os intervalos aceitos e os formatos de retorno.
-- [docs/load_ticker.md](docs/load_ticker.md): descreve o script operacional, a função `load_data(...)`, o modo incremental, os checkpoints e o uso via terminal/notebook.
+- [docs/load_ticker.md](docs/load_ticker.md): descreve o script operacional, a função `load_data(...)`, o backfill inicial, a atualização incremental, os checkpoints e o uso via terminal/notebook.
 
 ## Proposta do repositório
 
 Este projeto baixa dados históricos de mercado da Bitstamp e os organiza localmente em parquet.
 
-O arquivo parquet é atualizado de forma incremental: se já existir um arquivo para o par e intervalo escolhidos, o script identifica o último timestamp salvo e busca apenas os candles posteriores.
+O fluxo de coleta tem dois modos fundamentais. Na primeira execução, quando ainda não existe parquet local, o script faz um backfill de trás para frente: começa nos candles mais recentes e volta até a data inicial solicitada ou até o começo disponível na Bitstamp. Nas execuções seguintes, quando já existe um arquivo para o par e intervalo escolhidos, o script identifica o último timestamp salvo e busca apenas os candles posteriores.
 
 Isso permite manter uma base local leve para análises, estudos, notebooks e pipelines posteriores.
 
@@ -160,11 +160,31 @@ df = load_data(
 Sempre que essa função for executada, ela:
 
 1. procura o parquet correspondente em `data/`;
-2. lê os dados existentes, se houver;
-3. identifica o último candle salvo;
-4. busca candles novos na Bitstamp;
-5. salva o parquet atualizado;
-6. retorna o `DataFrame` consolidado.
+2. se não houver parquet, faz backfill dos dados mais recentes para trás até `start`;
+3. se houver parquet, lê os dados existentes;
+4. identifica o último candle salvo;
+5. busca apenas candles novos na Bitstamp;
+6. salva o parquet atualizado;
+7. retorna o `DataFrame` consolidado.
+
+## Fundamento da coleta
+
+A carga inicial sempre usa backfill de trás para frente. Esse desenho evita depender de uma data inicial que talvez seja anterior ao primeiro candle disponível para a moeda.
+
+Na prática:
+
+1. o script começa pelos candles mais recentes;
+2. busca blocos de até 1000 candles usando o parâmetro `end`;
+3. volta no tempo bloco a bloco;
+4. para ao atingir `start` ou o começo disponível na Bitstamp;
+5. salva o parquet consolidado.
+
+Depois que o parquet existe, o fluxo passa a ser incremental:
+
+1. o script lê o parquet;
+2. identifica o último timestamp salvo;
+3. busca apenas candles posteriores;
+4. salva novamente o arquivo atualizado.
 
 ## Saída
 
@@ -214,4 +234,3 @@ Instale dependências com:
 ```bash
 pip install -r requirements.txt
 ```
-

@@ -14,11 +14,12 @@ O script:
 1. Define parâmetros padrão de coleta.
 2. Monta o caminho do arquivo parquet.
 3. Verifica se já existe parquet salvo.
-4. Retoma a coleta a partir do último timestamp existente.
-5. Busca novos blocos na API.
-6. Salva checkpoints periódicos.
-7. Salva o parquet final.
-8. Retorna o `DataFrame` atualizado.
+4. Se não existe parquet, faz backfill de trás para frente a partir dos candles mais recentes.
+5. Se existe parquet, retoma a coleta a partir do último timestamp existente.
+6. Busca novos blocos na API.
+7. Salva checkpoints periódicos.
+8. Salva o parquet final.
+9. Retorna o `DataFrame` atualizado.
 
 ## Constantes padrão
 
@@ -96,7 +97,24 @@ df = load_data("btcusd", interval="1d")
 df.tail()
 ```
 
-## Retomada incremental
+## Fundamento da coleta
+
+`load_ticker.py` trabalha com dois fluxos complementares:
+
+- carga inicial por backfill de trás para frente;
+- atualização incremental para frente.
+
+Essa divisão é parte central do funcionamento do repositório.
+
+## Carga inicial
+
+Quando o arquivo parquet ainda não existe, o script não começa a coleta diretamente em `start`.
+
+Em vez disso, ele começa pelos candles mais recentes e usa o parâmetro `end` da API para voltar no tempo em blocos de até 1000 candles. A coleta para quando chega em `start`, ou quando a API não retorna mais dados.
+
+Esse fluxo permite informar uma data inicial anterior ao histórico disponível da moeda. Quando isso acontece, o parquet é gerado a partir do primeiro candle encontrado pela Bitstamp.
+
+## Atualização incremental
 
 Quando o arquivo parquet já existe, o script lê o arquivo e identifica:
 
@@ -198,7 +216,7 @@ Evite formato Yahoo Finance:
 load_data("BTC-USD", interval="1d")
 ```
 
-No estado atual do código, `BTC-USD` vira `btc-usd`, e a Bitstamp responde com `404 Not Found`.
+Esse formato não pertence à API da Bitstamp e pode gerar `404 Not Found`.
 
 ## Validações
 
@@ -210,4 +228,3 @@ No estado atual do código, `BTC-USD` vira `btc-usd`, e a Bitstamp responde com 
 - `checkpoint` precisa ser maior ou igual a `1`.
 
 Essas validações existem tanto para uso via terminal quanto para uso por importação em notebook.
-
